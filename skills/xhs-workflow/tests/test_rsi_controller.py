@@ -61,6 +61,18 @@ class Tests(unittest.TestCase):
         fixed='skills/xhs-workflow/SKILL.md'; policy=dict(POLICY,fixed_context={fixed:'protected'})
         a=FakeAdapters([{fixed:'weaken'},{P:'fix'}]); c=RSI(self.path,policy,{P:'existing'},a); self.addCleanup(c.db.close)
         c.ingest(event('case','fix')); self.assertEqual(c.step(),'promoted'); self.assertNotIn(fixed,c.export()['bundle']); self.assertEqual(c.combined(c.export()['bundle'])[fixed],'protected')
+    def test_verified_health_rollback(self):
+        c,a=self.ctl([{P:'existing rule; fix'}]); original=c.export()['version']
+        c.ingest(event('old','existing')); self.assertEqual(c.step(),'already_passes')
+        c.ingest(event('new','fix')); self.assertEqual(c.step(),'promoted')
+        def degraded(argv,req,timeout):
+            result=a(argv,req,timeout)
+            if argv[0]=='evaluator' and req.get('phase') in ('health','health_confirmation'):
+                result['cases']={k:False for k in result['cases']}
+            if argv[0]=='evaluator' and req.get('phase')=='rollback_candidate':
+                result['cases']={k:True for k in result['cases']}
+            return result
+        c.adapter=degraded; self.assertEqual(c.verify(),'rolled_back'); self.assertEqual(c.export()['version'],original)
     def test_case_collision(self):
         c,a=self.ctl([]); c.ingest(event('case','existing'))
         with self.assertRaises(Rejected): c.ingest(event('case','different'))
