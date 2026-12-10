@@ -107,7 +107,7 @@ class RSI:
         eid=digest(event)
         with self.transaction():
             prior=self.db.execute('SELECT body FROM regressions WHERE id=?',(event['case_id'],)).fetchone()
-            require(not prior or prior[0]==canonical(event),'regression case id collision')
+            require(not prior or all(json.loads(prior[0])[k]==event[k] for k in ('input','expected')),'regression case id collision')
             # Persist cases even when repair fails; duplicates are idempotent.
             self.db.execute('INSERT OR IGNORE INTO regressions VALUES (?,?)',(event['case_id'],canonical(event)))
             cur=self.db.execute('INSERT OR IGNORE INTO incidents VALUES (?,?,?)',(eid,canonical(event),'queued'))
@@ -177,6 +177,30 @@ class RSI:
         self.db.execute('UPDATE incidents SET status=? WHERE id=?',(status,eid))
         self.log(eid,status,{'reason':reason}); return status
 
+    def run_task(self,event):
+        # This read-only entry point consumes the active bundle. Operator-authored criteria
+        # are withheld from the solver by the adapter. Only evaluated failures are queued.
+        require(isinstance(event,dict) and set(event)=={'case_id','input','expected','evidence_ref'},'invalid task')
+        require(all(isinstance(v,str) and v.strip() and len(v)<=8000 for v in event.values()),'invalid task field')
+        require(re.fullmatch(r'[a-zA-Z0-9_.-]{1,100}',event['case_id']) is not None and event['evidence_ref'].startswith('local:'),'invalid task scope')
+        active=self.export(); body=active['bundle']; key=event['case_id']
+        request={'bundle':body,'bundle_digest':digest(body),'cases':[event],'phase':'task'}
+        result=self.invoke('evaluator',request)
+        require(result.get('bundle_digest')==request['bundle_digest'],'task digest mismatch')
+        scores=result.get('cases'); answers=result.get('answers'); ref=result.get('evidence_ref')
+        require(isinstance(scores,dict) and set(scores)=={key} and type(scores[key]) is bool,'invalid task verdict')
+        require(isinstance(answers,dict) and isinstance(answers.get(key),str),'task answer missing')
+        require(isinstance(ref,str) and ref.startswith('local:'),'task evidence missing')
+        # Keep successful cases too; future candidates must preserve them. The original
+        # task evidence stays in the journal, while the regression criteria remain frozen.
+        with self.transaction():
+            prior=self.db.execute('SELECT body FROM regressions WHERE id=?',(key,)).fetchone()
+            require(not prior or all(json.loads(prior[0])[k]==event[k] for k in ('input','expected')),'regression case id collision')
+            self.db.execute('INSERT OR IGNORE INTO regressions VALUES (?,?)',(key,canonical(event)))
+            self.log(None,'task_evaluated',{'case_id':key,'version':active['version'],'passed':scores[key],'evidence_ref':ref,'source_ref':event['evidence_ref']})
+        incident=None if scores[key] else self.ingest(dict(event,evidence_ref=ref))
+        return {'version':active['version'],'answer':answers[key],'passed':scores[key],'evidence_ref':ref,'queued_incident':incident}
+
     def rollback(self):
         with self.transaction():
             active=self.meta('active')
@@ -194,11 +218,12 @@ class RSI:
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--state',required=True); parser.add_argument('--policy',required=True)
-    parser.add_argument('action',choices=['init','ingest','step','watch','export','status','rollback']); parser.add_argument('--input'); parser.add_argument('--interval',type=int,default=60)
+    parser.add_argument('action',choices=['init','ingest','step','watch','run','export','status','rollback']); parser.add_argument('--input'); parser.add_argument('--interval',type=int,default=60)
     a=parser.parse_args(); load=lambda p:json.loads(Path(p).read_text(encoding='utf-8'))
     ctl=RSI(a.state,load(a.policy),load(a.input) if a.action=='init' and a.input else None)
     if a.action=='ingest': print(ctl.ingest(load(a.input)))
     elif a.action=='step': print(ctl.step())
+    elif a.action=='run': print(canonical(ctl.run_task(load(a.input))))
     elif a.action=='watch':
         require(1<=a.interval<=3600,'invalid interval')
         while True:
