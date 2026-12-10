@@ -17,7 +17,7 @@ class FakeAdapters:
     def __call__(self,argv,req,timeout):
         if argv[0]=='proposer': return {'edits':next(self.edits)}
         if argv[0]=='evaluator':
-            return {'bundle_digest':'bad' if self.bad_digest else req['bundle_digest'], 'cases':{c['case_id']:c['expected'] in req['bundle'][P] for c in req['cases']},'evidence_ref':'local:synthetic-eval'}
+            return {'bundle_digest':'bad' if self.bad_digest else req['bundle_digest'], 'cases':{c['case_id']:c['expected'] in req['bundle'][P] for c in req['cases']},'evidence_ref':'local:synthetic-eval','answers':{c['case_id']:req['bundle'][P] for c in req['cases']}}
         return {'bundle_digest':req['bundle_digest'],'approved':self.approved,'evidence_ref':'local:synthetic-review'}
 
 class Tests(unittest.TestCase):
@@ -51,6 +51,12 @@ class Tests(unittest.TestCase):
         with self.assertRaises(Rejected): RSI(self.path,dict(POLICY,max_attempts=4),adapter=a)
     def test_already_passes(self):
         c,a=self.ctl([]); c.ingest(event('case','existing')); self.assertEqual(c.step(),'already_passes')
+    def test_live_task_automatically_queues_and_consumes_revision(self):
+        c,a=self.ctl([{P:'existing rule; fixed'}]); task=event('task','fixed')
+        first=c.run_task(task); self.assertFalse(first['passed']); self.assertTrue(first['queued_incident'])
+        self.assertEqual(c.step(),'promoted'); second=c.run_task(task)
+        self.assertTrue(second['passed']); self.assertIn('fixed',second['answer']); self.assertIsNone(second['queued_incident'])
+        self.assertNotEqual(first['version'],second['version']); self.assertEqual(c.status()['regressions'],1)
     def test_case_collision(self):
         c,a=self.ctl([]); c.ingest(event('case','existing'))
         with self.assertRaises(Rejected): c.ingest(event('case','different'))
