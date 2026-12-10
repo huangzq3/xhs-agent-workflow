@@ -37,9 +37,18 @@ class CoverageTests(unittest.TestCase):
         r = row(ui='present',raw='absent'); r['checks']['ui']['value']=0
         self.assertEqual(classify(r,SCOPE),'collection_gap')
     def test_no_platform_inference(self):
-        self.assertEqual(platform_comparison('captured','unknown'),'unverified')
-        self.assertEqual(platform_comparison('captured','collection_gap'),'both_have_evidence')
-        self.assertEqual(platform_comparison('captured','not_observed_in_checked_scope'),'difference_in_checked_scope_only')
+        pc_scope = dict(SCOPE, metric_id='ctr')
+        app_scope = dict(pc_scope, surface='app')
+        app = dict(row(ui='present'), **app_scope)
+        pc = dict(row(), **pc_scope)
+        self.assertEqual(platform_comparison(app,pc,app_scope,pc_scope),'unverified')
+        pc = dict(row(ui='present',raw='absent'), **pc_scope)
+        self.assertEqual(platform_comparison(app,pc,app_scope,pc_scope),'both_have_evidence')
+        self.assertEqual(platform_comparison(app,pc,app_scope,dict(pc_scope,account_id='b')),'unverified')
+        self.assertEqual(platform_comparison(app,pc,app_scope,dict(pc_scope,metric_id='other')),'unverified')
+        pc = dict(row(ui='absent',response='absent'), **pc_scope, discovery_complete=True,discovery_evidence_ref='fixture:inventory')
+        self.assertEqual(platform_comparison(app,pc,app_scope,pc_scope),'difference_in_checked_scope_only')
+
 
 if __name__ == '__main__':
     unittest.main()
