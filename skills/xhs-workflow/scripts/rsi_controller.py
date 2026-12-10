@@ -106,14 +106,17 @@ class RSI:
         require(all(isinstance(event[k],str) and event[k].strip() and len(event[k])<=8000 for k in event),'invalid incident field')
         require(re.fullmatch(r'[a-zA-Z0-9_.-]{1,100}',event['case_id']) is not None,'invalid case id')
         require(event['evidence_ref'].startswith('local:'),'local redacted evidence reference required')
-        eid=digest(event)
         with self.transaction():
-            prior=self.db.execute('SELECT body FROM regressions WHERE id=?',(event['case_id'],)).fetchone()
-            require(not prior or all(json.loads(prior[0])[k]==event[k] for k in ('input','expected')),'regression case id collision')
-            # Persist cases even when repair fails; duplicates are idempotent.
-            self.db.execute('INSERT OR IGNORE INTO regressions VALUES (?,?)',(event['case_id'],canonical(event)))
-            cur=self.db.execute('INSERT OR IGNORE INTO incidents VALUES (?,?,?)',(eid,canonical(event),'queued'))
-            if cur.rowcount: self.log(eid,'ingested',{'case_id':event['case_id']})
+            return self.enqueue(event)
+
+    def enqueue(self,event):
+        # Called inside a transaction after validating event fields.
+        eid=digest(event)
+        prior=self.db.execute('SELECT body FROM regressions WHERE id=?',(event['case_id'],)).fetchone()
+        require(not prior or all(json.loads(prior[0])[k]==event[k] for k in ('input','expected')),'regression case id collision')
+        self.db.execute('INSERT OR IGNORE INTO regressions VALUES (?,?)',(event['case_id'],canonical(event)))
+        cur=self.db.execute('INSERT OR IGNORE INTO incidents VALUES (?,?,?)',(eid,canonical(event),'queued'))
+        if cur.rowcount: self.log(eid,'ingested',{'case_id':event['case_id']})
         return eid
 
     def invoke(self,role,request):
@@ -205,8 +208,40 @@ class RSI:
             require(not prior or all(json.loads(prior[0])[k]==event[k] for k in ('input','expected')),'regression case id collision')
             self.db.execute('INSERT OR IGNORE INTO regressions VALUES (?,?)',(key,canonical(event)))
             self.log(None,'task_evaluated',{'case_id':key,'version':active['version'],'passed':scores[key],'evidence_ref':ref,'source_ref':event['evidence_ref']})
-        incident=None if scores[key] else self.ingest(dict(event,evidence_ref=ref))
+            incident=None if scores[key] else self.enqueue(dict(event,evidence_ref=ref))
         return {'version':active['version'],'answer':answers[key],'passed':scores[key],'evidence_ref':ref,'queued_incident':incident}
+
+    def verify(self):
+        # Recheck previously confirmed successes. Roll back only if the parent
+        # demonstrates improvement and preserves every currently passing case.
+        with self.transaction():
+            active=self.meta('active'); parent=self.db.execute('SELECT parent FROM versions WHERE id=?',(active,)).fetchone()[0]
+            if not parent: return 'no_parent'
+            prior=None
+            for raw, in self.db.execute("SELECT body FROM journal WHERE kind='confirmation' ORDER BY seq DESC"):
+                entry=json.loads(raw)
+                if entry.get('version')==active:
+                    prior=entry['scores']; break
+            if prior is None: return 'unverified'
+            cases=[json.loads(r[0]) for r in self.db.execute('SELECT body FROM regressions ORDER BY id')]
+            try:
+                scores,ref=self.evaluate(self.body(active),cases,'health')
+                self.log(None,'health',{'version':active,'scores':scores,'evidence_ref':ref})
+                lost={k for k,v in prior.items() if v and not scores.get(k,False)}
+                if not lost: return 'healthy'
+                repeat,ref=self.evaluate(self.body(active),cases,'health_confirmation')
+                lost={k for k in lost if not repeat.get(k,False)}
+                if not lost: return 'inconclusive'
+                earlier,earlier_ref=self.evaluate(self.body(parent),cases,'rollback_candidate')
+                self.log(None,'health_comparison',{'version':active,'lost':sorted(lost),'current_scores':repeat,'parent_scores':earlier,'evidence_ref':ref,'parent_evidence_ref':earlier_ref})
+                for case in cases:
+                    if case['case_id'] in lost: self.enqueue(dict(case,evidence_ref=ref))
+                if all(earlier[k] for k in lost) and all(not v or earlier[k] for k,v in repeat.items()):
+                    self.set_meta('active',parent); self.log(None,'auto_rollback',{'from':active,'to':parent,'lost':sorted(lost)})
+                    return 'rolled_back'
+                return 'degraded'
+            except Exception as exc:
+                self.log(None,'health_blocked',{'version':active,'reason':type(exc).__name__}); return 'blocked'
 
     def rollback(self):
         with self.transaction():
@@ -225,16 +260,20 @@ class RSI:
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--state',required=True); parser.add_argument('--policy',required=True)
-    parser.add_argument('action',choices=['init','ingest','step','watch','run','export','status','rollback']); parser.add_argument('--input'); parser.add_argument('--interval',type=int,default=60)
+    parser.add_argument('action',choices=['init','ingest','step','watch','run','verify','export','status','rollback']); parser.add_argument('--input'); parser.add_argument('--interval',type=int,default=60); parser.add_argument('--verify-every',type=int,default=0)
     a=parser.parse_args(); load=lambda p:json.loads(Path(p).read_text(encoding='utf-8'))
     ctl=RSI(a.state,load(a.policy),load(a.input) if a.action=='init' and a.input else None)
     if a.action=='ingest': print(ctl.ingest(load(a.input)))
     elif a.action=='step': print(ctl.step())
     elif a.action=='run': print(canonical(ctl.run_task(load(a.input))))
+    elif a.action=='verify': print(ctl.verify())
     elif a.action=='watch':
-        require(1<=a.interval<=3600,'invalid interval')
+        require(1<=a.interval<=3600 and 0<=a.verify_every<=10000,'invalid interval')
+        ticks=0
         while True:
-            print(ctl.step(),flush=True); time.sleep(a.interval)
+            print(ctl.step(),flush=True); ticks+=1
+            if a.verify_every and ticks%a.verify_every==0: print(ctl.verify(),flush=True)
+            time.sleep(a.interval)
     elif a.action=='export': print(canonical(ctl.export()))
     elif a.action=='status': print(canonical(ctl.status()))
     elif a.action=='rollback': print(ctl.rollback())
