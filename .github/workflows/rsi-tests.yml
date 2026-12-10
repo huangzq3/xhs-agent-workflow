@@ -1,0 +1,18 @@
+name: Workflow regression
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s skills/xhs-workflow/tests -v
+      - run: python3 -m unittest discover -s skills/xhs-writer/tests -v
+      - run: python3 -m unittest discover -s skills/article-audit/tests -v
+      - run: python3 -m compileall -q skills docs/demo
+      - run: bash -n install.sh
