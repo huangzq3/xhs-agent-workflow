@@ -32,7 +32,8 @@ root = Path.cwd()
 state = Path.home()/".local/share/xhs-rsi"
 adapter = root/"skills/xhs-workflow/scripts/codex_rsi_adapter.py"
 paths = ["skills/xhs-content-review/SKILL.md", "skills/xhs-content-review/references/data-analysis.md", "skills/xhs-iterate/SKILL.md"]
-policy = {"allowed_paths": paths, "max_attempts": 3, "timeout": 600}
+fixed_paths = ["skills/xhs-workflow/SKILL.md", "skills/xhs-workflow/references/runtime-capabilities.md", "skills/xhs-workflow/references/hitl-gates.md", "skills/xhs-workflow/references/coverage-and-rsi.md"]
+policy = {"allowed_paths": paths, "fixed_context": {p:(root/p).read_text() for p in fixed_paths}, "max_attempts": 3, "timeout": 600}
 for key, role in [("proposer","propose"),("evaluator","evaluate"),("reviewer","review")]:
     policy[key] = [sys.executable,str(adapter),role,"--evidence-dir",str(state/"evidence"),"--timeout","120"]
 (state/"policy.json").write_text(json.dumps(policy),encoding="utf-8")
@@ -47,7 +48,7 @@ The setup is an example, not an unattended authorization. Replace adapter paths 
 
 ## Run and observe
 
-Use a case with stable ID, redacted input, independently determined expected behavior and a local evidence reference. Example cases are in `skills/xhs-workflow/references/rsi-regression-cases.json`. The supplied adapter performs text-task simulations and grading; it does not collect live platform data.
+Use a case with stable ID, redacted input, independently determined expected behavior and a local evidence reference. Import the array of seed cases one at a time (each case is one JSON object); the sample cases are synthetic, not live account observations. Example cases are in `skills/xhs-workflow/references/rsi-regression-cases.json`. The supplied adapter performs text-task simulations and grading; it does not collect live platform data.
 
 ```bash
 python3 "$RSI" --state "$S/state.db" --policy "$S/policy.json" run --input /path/to/redacted-case.json
