@@ -7,7 +7,7 @@ This is an executable candidate, not a claim that the production workflow or the
 - Observe: `run` consumes the active bundle, evaluates a task against operator-authored criteria without revealing the expected answer to its solver, persists both pass/fail regression cases, and queues failures. `ingest` accepts externally verified, redacted corrections from the existing workflow.
 - Improve: `step`/ `watch` reproduces the target failure, asks a separate proposer for a minimal revision, and retries rejected candidates within a fixed budget. All incident states, frozen candidates, results and references live in SQLite.
 - Evaluate: baseline, candidate, and confirmation evaluations use the same frozen criteria. A candidate must pass its target, preserve all baseline passes, and receive a separate reviewer approval bound to its digest. A candidate is not allowed to update its evaluator, tests, policy, credentials, executable code, or production repository.
-- Promote: the active version pointer switches atomically in the local SQLite database. The next `run` consumes the new bundle. `rollback` switches to the recorded parent. This is not a GitHub merge, a published note, or a modification of the installed production Skill.
+- Promote: the active version pointer switches atomically in the local SQLite database. The next `run` consumes the new bundle. `rollback` switches to the recorded parent. `verify` rechecks previously confirmed results, repeats observed failures, and automatically switches back to the parent only when it demonstrably restores the lost cases without sacrificing currently passing cases; it also queues confirmed regressions. This is not a GitHub merge, a published note, or a modification of the installed production Skill.
 - Operational boundary: a new task with no trustworthy expected behavior cannot be declared a regression automatically. Use verified user feedback or a deterministic check. Platform capabilities still require real logged-in read-only evidence. Code/schema/control-plane changes require a separate branch and full independent verification.
 
 ## Preflight (required before starting unattended use)
@@ -56,10 +56,11 @@ python3 "$RSI" --state "$S/state.db" --policy "$S/policy.json" ingest --input /p
 python3 "$RSI" --state "$S/state.db" --policy "$S/policy.json" step
 python3 "$RSI" --state "$S/state.db" --policy "$S/policy.json" status
 python3 "$RSI" --state "$S/state.db" --policy "$S/policy.json" export
+python3 "$RSI" --state "$S/state.db" --policy "$S/policy.json" verify
 python3 "$RSI" --state "$S/state.db" --policy "$S/policy.json" rollback
 ```
 
-Start the worker on the dedicated runtime with `watch --interval 60` only after validating the real adapters and explicitly authorizing costs and data processing. The operator owns the service lifecycle. Stop the process to stop polling. A run that exceeds the retry budget is blocked and remains in the incident/regression database; it is not marked repaired. Existing production workflow use is not automatically intercepted: wire the verified-feedback hook to `ingest` and use `run` for scoped read-only tasks.
+Start the worker on the dedicated runtime with `watch --interval 60 --verify-every 60` only after validating the real adapters and explicitly authorizing costs and data processing. The verify interval counts worker ticks, not elapsed minutes; omit `--verify-every` to disable periodic health checks. The operator owns the service lifecycle. Stop the process to stop polling. A run that exceeds the retry budget is blocked and remains in the incident/regression database; it is not marked repaired. Existing production workflow use is not automatically intercepted: wire the verified-feedback hook to `ingest` and use `run` for scoped read-only tasks.
 
 ## Limitations / remaining production gates
 
