@@ -46,6 +46,8 @@ class RSI:
         self.paths = set(policy['allowed_paths'])
         require(self.paths and all(re.fullmatch(r'skills/[a-z0-9-]+/(?:SKILL\.md|references/[a-z0-9-]+\.md)', p) for p in self.paths), 'invalid path scope')
         require(not any('rsi' in p or 'runtime-capabilities' in p or 'hitl-gates' in p or p.endswith('xhs-workflow/SKILL.md') for p in self.paths), 'protected path')
+        self.fixed = policy.get('fixed_context', {})
+        require(isinstance(self.fixed,dict) and not set(self.fixed)&self.paths and all(isinstance(k,str) and isinstance(v,str) for k,v in self.fixed.items()), 'invalid fixed context')
         self.max_attempts = policy.get('max_attempts', 3)
         self.timeout = policy.get('timeout', 120)
         require(type(self.max_attempts) is int and 1 <= self.max_attempts <= 5, 'invalid retry budget')
@@ -119,8 +121,12 @@ class RSI:
         require(isinstance(result,dict),'invalid adapter result')
         return result
 
+    def combined(self,body):
+        return {**self.fixed,**body}
+
     def evaluate(self,body,cases,phase):
-        request={'bundle':body,'bundle_digest':digest(body),'cases':cases,'phase':phase}
+        full=self.combined(body)
+        request={'bundle':full,'bundle_digest':digest(full),'cases':cases,'phase':phase}
         result=self.invoke('evaluator',request)
         require(result.get('bundle_digest')==request['bundle_digest'],'evaluation digest mismatch')
         scores=result.get('cases')
@@ -146,7 +152,7 @@ class RSI:
             failures=[]; seen=set()
             for attempt in range(1,self.max_attempts+1):
                 try:
-                    proposal=self.invoke('proposer',{'incident':event,'baseline':base,'prior_failures':failures,'attempt':attempt})
+                    proposal=self.invoke('proposer',{'incident':event,'baseline':base,'fixed_context':self.fixed,'prior_failures':failures,'attempt':attempt})
                     edits=proposal.get('edits')
                     require(isinstance(edits,dict) and edits and set(edits)<=self.paths,'outside allowed scope')
                     require(all(isinstance(v,str) and 0<len(v.encode())<=100_000 for v in edits.values()),'invalid edits')
@@ -159,8 +165,9 @@ class RSI:
                     require(scores[target],'target regression still fails')
                     require(all(not passed or scores[k] for k,passed in baseline.items()),'historical regression')
                     # Reviewer sees frozen bundles/case results, not proposer reasoning. Its actual isolation is an operator trust boundary.
-                    review=self.invoke('reviewer',{'baseline':base,'candidate':candidate,'bundle_digest':cd,'incident':event,'baseline_scores':baseline,'candidate_scores':scores})
-                    require(review.get('bundle_digest')==cd and review.get('approved') is True and isinstance(review.get('evidence_ref'),str) and review['evidence_ref'].startswith('local:'),'independent review not approved')
+                    review_digest=digest(self.combined(candidate))
+                    review=self.invoke('reviewer',{'baseline':self.combined(base),'candidate':self.combined(candidate),'bundle_digest':review_digest,'incident':event,'baseline_scores':baseline,'candidate_scores':scores})
+                    require(review.get('bundle_digest')==review_digest and review.get('approved') is True and isinstance(review.get('evidence_ref'),str) and review['evidence_ref'].startswith('local:'),'independent review not approved')
                     self.log(eid,'review',{'version':cid,'evidence_ref':review['evidence_ref']})
                     confirm,ref=self.evaluate(candidate,cases,'confirmation')
                     self.log(eid,'confirmation',{'version':cid,'scores':confirm,'evidence_ref':ref})
@@ -183,7 +190,7 @@ class RSI:
         require(isinstance(event,dict) and set(event)=={'case_id','input','expected','evidence_ref'},'invalid task')
         require(all(isinstance(v,str) and v.strip() and len(v)<=8000 for v in event.values()),'invalid task field')
         require(re.fullmatch(r'[a-zA-Z0-9_.-]{1,100}',event['case_id']) is not None and event['evidence_ref'].startswith('local:'),'invalid task scope')
-        active=self.export(); body=active['bundle']; key=event['case_id']
+        active=self.export(); body=self.combined(active['bundle']); key=event['case_id']
         request={'bundle':body,'bundle_digest':digest(body),'cases':[event],'phase':'task'}
         result=self.invoke('evaluator',request)
         require(result.get('bundle_digest')==request['bundle_digest'],'task digest mismatch')
