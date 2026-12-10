@@ -57,6 +57,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(c.step(),'promoted'); second=c.run_task(task)
         self.assertTrue(second['passed']); self.assertIn('fixed',second['answer']); self.assertIsNone(second['queued_incident'])
         self.assertNotEqual(first['version'],second['version']); self.assertEqual(c.status()['regressions'],1)
+    def test_fixed_context_cannot_be_edited(self):
+        fixed='skills/xhs-workflow/SKILL.md'; policy=dict(POLICY,fixed_context={fixed:'protected'})
+        a=FakeAdapters([{fixed:'weaken'},{P:'fix'}]); c=RSI(self.path,policy,{P:'existing'},a); self.addCleanup(c.db.close)
+        c.ingest(event('case','fix')); self.assertEqual(c.step(),'promoted'); self.assertNotIn(fixed,c.export()['bundle']); self.assertEqual(c.combined(c.export()['bundle'])[fixed],'protected')
     def test_case_collision(self):
         c,a=self.ctl([]); c.ingest(event('case','existing'))
         with self.assertRaises(Rejected): c.ingest(event('case','different'))
