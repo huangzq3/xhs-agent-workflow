@@ -29,8 +29,18 @@ def classify(row, scope):
     return 'unknown'
 
 
-def platform_comparison(app, pc):
-    present = {'captured', 'unverified_lineage', 'report_loss', 'normalization_loss', 'collected_downstream_unknown', 'collection_gap', 'source_present_capture_unknown'}
+def platform_comparison(app_row, pc_row, app_scope, pc_scope):
+    # Comparison needs the same account, note, time window and metric semantics.
+    keys = ('account_id', 'note_id', 'window_id', 'metric_id')
+    if any(not app_scope.get(k) or app_scope[k] != pc_scope.get(k) for k in keys):
+        return 'unverified'
+    if app_scope.get('surface') != 'app' or pc_scope.get('surface') != 'pc':
+        return 'unverified'
+    if any(row.get('metric_id') != scope['metric_id'] for row, scope in ((app_row, app_scope), (pc_row, pc_scope))):
+        return 'unverified'
+    app = classify(app_row, app_scope)
+    pc = classify(pc_row, pc_scope)
+    present = {'captured', 'report_loss', 'normalization_loss', 'collected_downstream_unknown', 'collection_gap', 'source_present_capture_unknown'}
     if app in present and pc in present:
         return 'both_have_evidence'
     if app in present and pc == 'not_observed_in_checked_scope':
