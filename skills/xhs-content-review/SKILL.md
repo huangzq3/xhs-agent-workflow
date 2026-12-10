@@ -7,6 +7,10 @@ description: 从平台确认的实际上线时间起算小红书内容的短期�
 
 把原始快照、计算指标和解释分层保存在内部机器文件中。内容负责人只接收中文可视化 HTML；不得在对话中输出原始 JSON。遵守 [人工交互与审阅规范](../xhs-workflow/references/human-interface.md)。
 
+## 独立覆盖审计
+
+用户要求核验数据能力、漏采或纠错时，优先进入 [独立覆盖审计与 RSI](../xhs-workflow/references/coverage-and-rsi.md)，不以既有复盘范围作为字段发现上限。常规复盘也须先记录覆盖状态；无证据时保留未知，不断言平台缺失。平台 AI 原文与人工评价分离。现有快照不静默改写。
+
 ## 前置条件
 
 1. 内部要求明确的本轮任务、已发布记录、已定稿内容和该内容明确引用的 persona；定位判断遵守 [定位生长闭环](../xhs-workflow/references/positioning-loop.md)。
